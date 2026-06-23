@@ -3,29 +3,40 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Share P2P Files - On Demand</title>
+    <title>Multi-File P2P Share</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     <style>
-        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 40px auto; text-align: center; color: #333; background-color: #f4f7f6; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 700px; margin: 40px auto; text-align: center; color: #333; background-color: #f4f7f6; }
         .container { background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); }
-        .box { border: 3px dashed #007bff; padding: 40px; margin: 20px 0; cursor: pointer; background: #f8f9fa; border-radius: 8px; transition: background 0.3s; }
+        .box { border: 3px dashed #007bff; padding: 30px; margin: 20px 0; cursor: pointer; background: #f8f9fa; border-radius: 8px; transition: background 0.3s; }
         .box:hover { background: #e9ecef; }
         .hidden { display: none; }
-        #file-list { margin-top: 20px; padding: 20px; background: #f1f3f5; border-radius: 8px; text-align: left; border: 1px solid #dee2e6; }
+        
+        /* Estilos para la lista de múltiples archivos */
+        #file-list { margin-top: 20px; text-align: left; display: flex; flex-direction: column; gap: 12px; }
+        .file-item { padding: 15px; background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 8px; display: flex; flex-direction: column; gap: 8px; }
+        .file-info { display: flex; justify-content: space-between; align-items: center; }
+        .file-name { font-weight: bold; color: #212529; word-break: break-all; max-width: 70%; }
+        .file-size { color: #6c757d; font-size: 13px; }
+        
         #qr-container { margin: 20px auto; display: flex; flex-direction: column; align-items: center; gap: 10px; }
-        input[type="text"] { padding: 12px; width: 60%; border: 1px solid #ced4da; border-radius: 6px; font-size: 14px; }
-        button { padding: 12px 24px; background: #007bff; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 14px; }
+        input[type="text"] { padding: 12px; width: 50%; border: 1px solid #ced4da; border-radius: 6px; font-size: 14px; }
+        button { padding: 10px 20px; background: #007bff; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 14px; }
         button:hover { background: #0056b3; }
         button:disabled { background: #6c757d; cursor: not-allowed; }
+        .btn-download { background-color: #28a745; }
+        .btn-download:hover { background-color: #218838; }
+        
         .link-compartir { display: block; margin: 15px 0; color: #007bff; word-break: break-all; font-size: 14px; text-decoration: none; font-weight: 500; }
-        .progress-bar { width: 100%; background-color: #e9ecef; height: 10px; border-radius: 5px; margin-top: 10px; overflow: hidden; display: none; }
+        .progress-bar { width: 100%; background-color: #e9ecef; height: 8px; border-radius: 4px; overflow: hidden; display: none; }
         .progress-fill { width: 0%; background-color: #28a745; height: 100%; transition: width 0.1s; }
+        .status-msg { font-size: 13px; color: #495057; font-style: italic; }
     </style>
 </head>
 <body>
 
 <div class="container">
-    <h1>Transferencia P2P bajo demanda</h1>
+    <h1>Transferencia P2P Multi-Archivo</h1>
 
     <div id="setup-zone">
         <button id="btn-create">Iniciar sesión Share (Generar QR)</button>
@@ -46,26 +57,23 @@
         <p id="status" style="font-weight: bold; color: #495057; margin: 20px 0;">Esperando al otro usuario...</p>
         
         <div id="drop-zone" class="box">
-            Arrastra tu archivo aquí o haz clic para seleccionar
-            <input type="file" id="file-input" style="display:none">
+            Arrastra tus archivos aquí o haz clic para seleccionar (Soporta múltiples archivos)
+            <input type="file" id="file-input" style="display:none" multiple>
         </div>
 
-        <div id="file-list">Ningún archivo propuesto en esta sesión.</div>
-        
-        <div id="progress-container" class="progress-bar">
-            <div id="progress-fill" class="progress-fill"></div>
-        </div>
+        <h4 style="text-align: left; margin-bottom: 10px;">Archivos en la sesión:</h4>
+        <div id="file-list">Aún no se han ofrecido archivos.</div>
     </div>
 </div>
 
 <script>
     const ws = new WebSocket(`ws://${location.host}`);
-    
     let peerConnection;
     let dataChannel;
-    let receivedChunks = [];
-    let incomingFileInfo = null;
-    let fileToInitialize = null; // Guardará el archivo local listo para enviar cuando lo pidan
+
+    // Almacenes de archivos en memoria usando IDs únicos
+    const myOfferedFiles = {};   // { fileId: File } (Para el Emisor)
+    const incomingFilesData = {}; // { fileId: { name, size, chunks: [], currentSize: 0 } } (Para el Receptor)
 
     const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
@@ -82,10 +90,8 @@
     const qrContainer = document.getElementById('qr-container');
     const qrcodeDiv = document.getElementById('qrcode');
     const shareLink = document.getElementById('share-link');
-    const progressContainer = document.getElementById('progress-container');
-    const progressFill = document.getElementById('progress-fill');
 
-    // --- AUTO-CONEXIÓN URL ---
+    // --- AUTO-CONEXIÓN ---
     const urlParams = new URLSearchParams(window.location.search);
     const roomIdFromUrl = urlParams.get('room');
 
@@ -101,7 +107,6 @@
 
     ws.onmessage = async (event) => {
         const message = JSON.parse(event.data);
-
         switch (message.type) {
             case 'ROOM_CREATED':
                 setupZone.classList.add('hidden');
@@ -109,28 +114,25 @@
                 const urlCompleta = `${window.location.origin}${window.location.pathname}?room=${message.roomID}`;
                 shareLink.href = urlCompleta;
                 shareLink.innerText = urlCompleta;
-
                 qrcodeDiv.innerHTML = "";
                 new QRCode(qrcodeDiv, { text: urlCompleta, width: 160, height: 160 });
                 qrContainer.classList.remove('hidden');
+                fileList.innerHTML = "";
                 break;
-
             case 'ROOM_JOINED':
                 setupZone.classList.add('hidden');
                 shareZone.classList.remove('hidden');
                 statusText.innerText = "Conectado. Esperando sincronización directa...";
+                fileList.innerHTML = "";
                 break;
-
             case 'PEER_CONNECTED':
                 statusText.innerText = "Par detectado. Estableciendo puente directo (P2P)...";
                 qrContainer.classList.add('hidden'); 
                 initiateWebRTC(true); 
                 break;
-
             case 'SIGNAL':
                 handleSignal(message.signal);
                 break;
-            
             case 'ERROR':
                 alert(message.message);
                 window.location.href = window.location.origin;
@@ -138,20 +140,16 @@
         }
     };
 
-    // --- LÓGICA WEBRTC ---
+    // --- WEBRTC CORE ---
     function initiateWebRTC(isInitiator) {
         peerConnection = new RTCPeerConnection(rtcConfig);
-
         peerConnection.onicecandidate = (event) => {
-            if (event.candidate) {
-                ws.send(JSON.stringify({ type: 'SIGNAL', signal: { candidate: event.candidate } }));
-            }
+            if (event.candidate) ws.send(JSON.stringify({ type: 'SIGNAL', signal: { candidate: event.candidate } }));
         };
 
         if (isInitiator) {
-            dataChannel = peerConnection.createDataChannel("fileTransfer");
+            dataChannel = peerConnection.createDataChannel("multiFileTransfer");
             setupDataChannelEvents();
-
             peerConnection.createOffer().then(offer => {
                 peerConnection.setLocalDescription(offer);
                 ws.send(JSON.stringify({ type: 'SIGNAL', signal: { sdp: offer } }));
@@ -166,7 +164,6 @@
 
     async function handleSignal(signal) {
         if (!peerConnection) initiateWebRTC(false);
-
         if (signal.sdp) {
             await peerConnection.setRemoteDescription(new RTCSessionDescription(signal.sdp));
             if (signal.sdp.type === 'offer') {
@@ -181,37 +178,45 @@
 
     function setupDataChannelEvents() {
         dataChannel.binaryType = 'arraybuffer';
-        
-        dataChannel.onopen = () => statusText.innerText = "¡Conexión P2P Establecida! Ya pueden compartir.";
+        dataChannel.onopen = () => statusText.innerText = "¡Conexión P2P Establecida! Ya pueden compartir múltiples archivos.";
         dataChannel.onclose = () => statusText.innerText = "El otro usuario se ha desconectado.";
 
         dataChannel.onmessage = (event) => {
-            // Si llega texto plano, son comandos o metadatos
             if (typeof event.data === 'string') {
-                const signal = JSON.parse(event.data);
+                const packet = JSON.parse(event.data);
 
-                if (signal.type === 'METADATA') {
-                    // 1. Llegaron los datos del archivo del otro usuario
-                    incomingFileInfo = signal.data;
-                    receivedChunks = [];
-                    renderDownloadRequestButton(incomingFileInfo.name, incomingFileInfo.size);
+                if (packet.type === 'METADATA') {
+                    // El receptor añade el archivo ofrecido a su lista visual
+                    const { fileId, name, size } = packet.data;
+                    incomingFilesData[fileId] = { name, size, chunks: [], currentSize: 0 };
+                    appendFileRowToReceiver(fileId, name, size);
                 } 
-                else if (signal.type === 'REQUEST_DOWNLOAD') {
-                    // 2. El receptor ha pulsado el botón "Descargar". Empezamos a enviar de verdad.
-                    startFileTransmission();
+                else if (packet.type === 'REQUEST_DOWNLOAD') {
+                    // El emisor recibe la orden de transmitir un archivo concreto
+                    startFileTransmission(packet.fileId);
                 }
             } else {
-                // 3. Están llegando los fragmentos binarios del archivo
-                receivedChunks.push(event.data);
-                const currentSize = receivedChunks.reduce((acc, chunk) => acc + chunk.byteLength, 0);
-                
-                // Actualizar barra de progreso del receptor
-                progressContainer.style.display = 'block';
-                const percent = ((currentSize / incomingFileInfo.size) * 100).toFixed(0);
-                progressFill.style.width = percent + '%';
+                // Al enviar de forma múltiple, cada bloque binario que viaja se compone de:
+                // [ UUID del archivo (36 bytes string) ] + [ datos binarios puros ]
+                // Usamos TextDecoder para desempaquetar el ID y saber a qué archivo pertenece este fragmento.
+                const buffer = event.data;
+                const decoder = new TextDecoder('utf-8');
+                const fileId = decoder.decode(new Uint8Array(buffer, 0, 36));
+                const chunkData = buffer.slice(36); // El resto es el trozo de archivo
 
-                if (currentSize >= incomingFileInfo.size) {
-                    finalizeDownload();
+                const fileObj = incomingFilesData[fileId];
+                if (fileObj) {
+                    fileObj.chunks.push(chunkData);
+                    fileObj.currentSize += chunkData.byteLength;
+
+                    // Actualizar barra de progreso específica de este archivo
+                    const progressFill = document.getElementById(`progress-fill-${fileId}`);
+                    const percent = ((fileObj.currentSize / fileObj.size) * 100).toFixed(0);
+                    if (progressFill) progressFill.style.width = percent + '%';
+
+                    if (fileObj.currentSize >= fileObj.size) {
+                        finalizeDownload(fileId);
+                    }
                 }
             }
         };
@@ -220,93 +225,171 @@
     // --- MANEJO DE ARCHIVOS (EMISOR) ---
     dropZone.onclick = () => fileInput.click();
     dropZone.ondragover = (e) => e.preventDefault();
-    dropZone.ondrop = (e) => {
-        e.preventDefault();
-        if (e.dataTransfer.files.length) prepareFile(e.dataTransfer.files[0]);
-    };
-    fileInput.onchange = () => {
-        if (fileInput.files.length) prepareFile(fileInput.files[0]);
-    };
+    dropZone.ondrop = (e) => { e.preventDefault(); if (e.dataTransfer.files.length) handleFilesSelection(e.dataTransfer.files); };
+    fileInput.onchange = () => { if (fileInput.files.length) handleFilesSelection(fileInput.files); };
 
-    // El emisor "prepara" el archivo, pero NO lo envía todavía
-    function prepareFile(file) {
-        if (!dataChannel || dataChannel.readyState !== 'open') return alert("Espera a que se conecte el otro usuario.");
-
-        fileToInitialize = file; // Guardamos la referencia del archivo en memoria del navegador
+    function handleFilesSelection(files) {
+        if (!dataChannel || dataChannel.readyState !== 'open') return alert("No hay ningún usuario conectado por P2P.");
         
-        // Enviamos únicamente el nombre y tamaño de forma segura
-        dataChannel.send(JSON.stringify({
-            type: 'METADATA',
-            data: { name: file.name, size: file.size }
-        }));
+        // Remover el mensaje de "No hay archivos" si es el primero
+        if(fileList.innerText.includes("Aún no se han ofrecido")) fileList.innerHTML = "";
 
-        fileList.innerHTML = `<p style="color: #666;">Ofreciendo: <strong>${file.name}</strong>. Esperando a que el destinatario pulse "Descargar"...</p>`;
-        progressContainer.style.display = 'none';
-        progressFill.style.width = '0%';
+        for (let file of files) {
+            const fileId = crypto.randomUUID(); // Generamos un ID de 36 caracteres para este archivo
+            myOfferedFiles[fileId] = file;
+
+            // Enviar metadatos al receptor indicando el ID único
+            dataChannel.send(JSON.stringify({
+                type: 'METADATA',
+                data: { fileId, name: file.name, size: file.size }
+            }));
+
+            appendFileRowToSender(fileId, file.name, file.size);
+        }
     }
 
-    // El emisor empieza a transmitir porque el receptor lo ha solicitado pulsando el botón
-    function startFileTransmission() {
-        if (!fileToInitialize) return;
+    function startFileTransmission(fileId) {
+        const file = myOfferedFiles[fileId];
+        if (!file) return;
 
-        fileList.innerHTML = `<p style="color: #007bff; font-weight:bold;">Enviando "${fileToInitialize.name}" vía P2P...</p>`;
-        progressContainer.style.display = 'block';
+        const statusMsg = document.getElementById(`status-${fileId}`);
+        const progressContainer = document.getElementById(`progress-container-${fileId}`);
+        const progressFill = document.getElementById(`progress-fill-${fileId}`);
+        
+        if (statusMsg) statusMsg.innerText = "Transmitiendo...";
+        if (progressContainer) progressContainer.style.display = 'block';
 
-        const chunkSize = 16384; // 16KB por fragmento
+        const chunkSize = 16384; // 16KB
         const reader = new FileReader();
         let offset = 0;
 
+        // Convertimos el string UUID a ArrayBuffer para pegarlo delante de cada fragmento
+        const encoder = new TextEncoder();
+        const idBuffer = encoder.encode(fileId).buffer; // Exactamente 36 bytes
+
         reader.onload = (e) => {
-            dataChannel.send(e.target.result);
-            offset += e.target.result.byteLength;
+            const chunkBuffer = e.target.result;
+            
+            // Creamos un paquete combinado: [36 bytes de ID] + [Bytes del fragmento]
+            const packetBuffer = new Uint8Array(idBuffer.byteLength + chunkBuffer.byteLength);
+            packetBuffer.set(new Uint8Array(idBuffer), 0);
+            packetBuffer.set(new Uint8Array(chunkBuffer), idBuffer.byteLength);
 
-            // Actualizar progreso local del emisor
-            const percent = ((offset / fileToInitialize.size) * 100).toFixed(0);
-            progressFill.style.width = percent + '%';
+            dataChannel.send(packetBuffer.buffer);
 
-            if (offset < fileToInitialize.size) {
+            offset += chunkBuffer.byteLength;
+            const percent = ((offset / file.size) * 100).toFixed(0);
+            if (progressFill) progressFill.style.width = percent + '%';
+
+            if (offset < file.size) {
                 readNextChunk();
             } else {
-                fileList.innerHTML = `<p style="color: green; font-weight:bold;">✓ ¡Archivo "${fileToInitialize.name}" enviado con éxito!</p>`;
-                fileToInitialize = null; // Liberar memoria
+                if (statusMsg) statusMsg.innerHTML = "<span style='color:green; font-weight:bold;'>✓ Enviado</span>";
+                if (progressContainer) progressContainer.style.display = 'none';
+                delete myOfferedFiles[fileId]; // Liberar de memoria del emisor
             }
         };
 
         function readNextChunk() {
-            const slice = fileToInitialize.slice(offset, offset + chunkSize);
+            const slice = file.slice(offset, offset + chunkSize);
             reader.readAsArrayBuffer(slice);
         }
-
         readNextChunk();
     }
 
-    // --- MANEJO DE INTERFAZ (RECEPTOR) ---
-    function renderDownloadRequestButton(name, size) {
-        fileList.innerHTML = `
-            <p>El otro usuario quiere compartir un archivo:</p>
-            <p><strong>Nombre:</strong> ${name} <br> <strong>Tamaño:</strong> ${(size/1024/1024).toFixed(2)} MB</p>
-            <button id="btn-trigger-download" style="background-color: #28a745;">Descargar archivo</button>
+    // --- COMPONENTES VISUALES ---
+    function appendFileRowToSender(fileId, name, size) {
+        const row = document.createElement('div');
+        row.className = 'file-item';
+        row.id = `item-${fileId}`;
+        row.innerHTML = `
+            <div class="file-info">
+                <span class="file-name">${name} <span class="file-size">(${(size/1024/1024).toFixed(2)} MB)</span></span>
+                <span class="status-msg" id="status-${fileId}">Esperando descarga...</span>
+            </div>
+            <div id="progress-container-${fileId}" class="progress-bar">
+                <div id="progress-fill-${fileId}" class="progress-fill"></div>
+            </div>
         `;
-        
-        document.getElementById('btn-trigger-download').onclick = function() {
+        fileList.appendChild(row);
+    }
+
+    function appendFileRowToReceiver(fileId, name, size) {
+        if(fileList.innerText.includes("Aún no se han ofrecido")) fileList.innerHTML = "";
+
+        const row = document.createElement('div');
+        row.className = 'file-item';
+        row.id = `item-${fileId}`;
+        row.innerHTML = `
+            <div class="file-info">
+                <span class="file-name">${name} <span class="file-size">(${(size/1024/1024).toFixed(2)} MB)</span></span>
+                <button id="btn-dl-${fileId}" class="btn-download">Descargar</button>
+            </div>
+            <div id="progress-container-${fileId}" class="progress-bar">
+                <div id="progress-fill-${fileId}" class="progress-fill"></div>
+            </div>
+        `;
+        fileList.appendChild(row);
+
+        document.getElementById(`btn-dl-${fileId}`).onclick = function() {
             this.disabled = true;
             this.innerText = "Descargando...";
-            // Enviamos un mensaje de texto al emisor diciéndole: "¡Adelante, empieza a enviar los bytes!"
-            dataChannel.send(JSON.stringify({ type: 'REQUEST_DOWNLOAD' }));
+            document.getElementById(`progress-container-${fileId}`).style.display = 'block';
+            
+            // Solicitamos al emisor la descarga de este archivo por su ID
+            dataChannel.send(JSON.stringify({ type: 'REQUEST_DOWNLOAD', fileId: fileId }));
         };
     }
 
-    function finalizeDownload() {
-        const blob = new Blob(receivedChunks);
+    function handleFilesSelection(files) {
+        if (!dataChannel || dataChannel.readyState !== 'open') return alert("No hay ningún usuario conectado por P2P.");
+        
+        // Remover el mensaje de "No hay archivos" si es el primero
+        if(fileList.innerText.includes("Aún no se han ofrecido")) fileList.innerHTML = "";
+
+        for (let file of files) {
+            // PARCHE: Si crypto.randomUUID no existe (por estar en http:// en red local), usar un generador casero
+            const fileId = (typeof crypto.randomUUID === 'function') 
+                ? crypto.randomUUID() 
+                : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c =>
+                    (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)
+                  );
+
+            myOfferedFiles[fileId] = file;
+
+            // Enviar metadatos al receptor indicando el ID único
+            dataChannel.send(JSON.stringify({
+                type: 'METADATA',
+                data: { fileId, name: file.name, size: file.size }
+            }));
+
+            appendFileRowToSender(fileId, file.name, file.size);
+        }
+    }
+
+
+    function finalizeDownload(fileId) {
+        const fileObj = incomingFilesData[fileId];
+        if (!fileObj) return;
+
+        const blob = new Blob(fileObj.chunks);
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = incomingFileInfo.name;
+        a.download = fileObj.name;
         a.click();
         URL.revokeObjectURL(url);
-        
-        fileList.innerHTML = `<p style="color: green; font-weight:bold;">✓ El archivo "${incomingFileInfo.name}" se ha descargado de navegador a navegador con éxito.</p>`;
-        progressContainer.style.display = 'none';
+
+        const row = document.getElementById(`item-${fileId}`);
+        if (row) {
+            row.innerHTML = `
+                <div class="file-info">
+                    <span class="file-name" style="color: green;">✓ ${fileObj.name}</span>
+                    <span class="status-msg" style="color: green; font-weight: bold;">Descargado con éxito</span>
+                </div>
+            `;
+        }
+        delete incomingFilesData[fileId]; // Liberar el buffer guardado de la memoria RAM
     }
 </script>
 </body>
