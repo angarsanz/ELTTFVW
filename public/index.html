@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Share P2P Files</title>
+    <style>
+        body { font-family: Arial, sans-serif; max-width: 600px; margin: 40px auto; text-align: center; }
+        .box { border: 2px dashed #ccc; padding: 30px; margin: 20px 0; cursor: pointer; }
+        .hidden { display: none; }
+        #file-list { margin-top: 20px; text-align: left; }
+    </style>
+</head>
+<body>
+
+    <h1>Transferencia de Archivos P2P</h1>
+
+    <div id="setup-zone">
+        <button id="btn-create">Iniciar sesión Share (Generar UUID)</button>
+        <p>O introduce un ID existente:</p>
+        <input type="text" id="input-room" placeholder="Pegar UUID aquí">
+        <button id="btn-join">Conectarse</button>
+    </div>
+
+    <div id="share-zone" class="hidden">
+        <h3>Sesión: <span id="display-id"></span></h3>
+        <p id="status">Esperando al otro usuario...</p>
+        
+        <div id="drop-zone" class="box">
+            Arrastra tu archivo aquí o haz clic para seleccionar
+            <input type="file" id="file-input" style="display:none">
+        </div>
+
+        <div id="file-list"></div>
+    </div>
+
+    <script>
+        const ws = new WebSocket(`ws://${location.host}`);
+        let peerConnection;
+        let dataChannel;
+        let receivedChunks = [];
+        let incomingFileInfo = null;
+
+        // Configuración STUN pública de Google para lograr conectar los navegadores
+        const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+        // Elementos del DOM
+        const btnCreate = document.getElementById('btn-create');
+        const btnJoin = document.getElementById('btn-join');
+        const inputRoom = document.getElementById('input-room');
+        const setupZone = document.getElementById('setup-zone');
+        const shareZone = document.getElementById('share-zone');
+        const displayId = document.getElementById('display-id');
+        const statusText = document.getElementById('status');
+        const dropZone = document.getElementById('drop-zone');
+        const fileInput = document.getElementById('file-input');
+        const fileList = document.getElementById('file-list');
+
+        // --- LÓGICA DE WEBSOCKET (SEÑALIZACIÓN) ---
+        btnCreate.onclick = () => ws.send(JSON.stringify({ type: 'CREATE_ROOM' }));
+        btnJoin.onclick = () => ws.send(JSON.stringify({ type: 'JOIN_ROOM', roomID: inputRoom.value.trim() }));
+
+        ws.onmessage = async (event) => {
+            const message = JSON.parse(event.data);
+
+            switch (message.type) {
+                case 'ROOM_CREATED':
+                case 'ROOM_JOINED':
+                    setupZone.classList.add('hidden');
+                    shareZone.classList.remove('hidden');
+                    displayId.innerText = message.roomID;
+                    break;
+
+                case 'PEER_CONNECTED':
+                    statusText.innerText = "Conectando P2P...";
+                    initiateWebRTC(true); // Este navegador inicia la oferta WebRTC
+                    break;
+
+                case 'SIGNAL':
+                    handleSignal(message.signal);
+                    break;
+                
+                case 'ERROR':
+                    alert(message.message);
+                    break;
+            }
+        };
+
+        // --- LÓGICA WEBRTC (P2P) ---
+        function initiateWebRTC(isInitiator) {
+            peerConnection = new RTCPeerConnection(rtcConfig);
+
+            // Intercambiar candidatos ICE (rutas de red)
+            peerConnection.onicecandidate = (event) => {
+                if (event.candidate) {
+                    ws.send(JSON.stringify({ type: 'SIGNAL', signal: { candidate: event.candidate } }));
+                }
+            };
+
+            if (isInitiator) {
+                // Crear el canal de datos si eres el que inicia
+                dataChannel = peerConnection.createDataChannel("fileTransfer");
+                setupDataChannelEvents();
+
+                peerConnection.createOffer().then(offer => {
+                    peerConnection.setLocalDescription(offer);
+                    ws.send(JSON.stringify({ type: 'SIGNAL', signal: { sdp: offer } }));
+                });
+            } else {
+                // Escuchar el canal de datos si eres el que recibe
+                peerConnection.ondatachannel = (event) => {
+                    dataChannel = event.channel;
+                    setupDataChannelEvents();
+                };
+            }
+        }
+
+        async function handleSignal(signal) {
+            if (!peerConnection) initiateWebRTC(false);
+
+            if (signal.sdp) {
+                await peerConnection.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+                if (signal.sdp.type === 'offer') {
+                    const answer = await peerConnection.createAnswer();
+                    await peerConnection.setLocalDescription(answer);
+                    ws.send(JSON.stringify({ type: 'SIGNAL', signal: { sdp: answer } }));
+                }
+            } else if (signal.candidate) {
+                await peerConnection.addIceCandidate(new RTCIceCandidate(signal.candidate));
+            }
+        }
+
+        function setupDataChannelEvents() {
+            dataChannel.binaryType = 'arraybuffer';
+            
+            dataChannel.onopen = () => statusText.innerText = "¡Conexión P2P Establecida! Ya pueden enviarse archivos.";
+            dataChannel.onclose = () => statusText.innerText = "Conexión cerrada.";
+
+            dataChannel.onmessage = (event) => {
+                if (typeof event.data === 'string') {
+                    // Recibimos los metadatos del archivo
+                    incomingFileInfo = JSON.parse(event.data);
+                    receivedChunks = [];
+                    renderDownloadButton(incomingFileInfo.name, incomingFileInfo.size);
+                } else {
+                    // Recibimos un fragmento (chunk) del archivo binario
+                    receivedChunks.push(event.data);
+                    
+                    // Si completamos el tamaño, habilitamos o disparamos la descarga
+                    const currentSize = receivedChunks.reduce((acc, chunk) => acc + chunk.byteLength, 0);
+                    if (currentSize >= incomingFileInfo.size) {
+                        finalizeDownload();
+                    }
+                }
+            };
+        }
+
+        // --- MANEJO DE ARCHIVOS (DRAG & DROP) ---
+        dropZone.onclick = () => fileInput.click();
+        dropZone.ondragover = (e) => e.preventDefault();
+        dropZone.ondrop = (e) => {
+            e.preventDefault();
+            if (e.dataTransfer.files.length) sendFile(e.dataTransfer.files[0]);
+        };
+        fileInput.onchange = () => {
+            if (fileInput.files.length) sendFile(fileInput.files[0]);
+        };
+
+        function sendFile(file) {
+            if (!dataChannel || dataChannel.readyState !== 'open') return alert("No hay ningún par conectado");
+
+            // 1. Enviar metadatos primero
+            dataChannel.send(JSON.stringify({ name: file.name, size: file.size }));
+            renderFileSent(file.name);
+
+            // 2. Leer y enviar el archivo en fragmentos (chunks de 16KB para estabilidad)
+            const chunkSize = 16384;
+            const reader = new FileReader();
+            let offset = 0;
+
+            reader.onload = (e) => {
+                dataChannel.send(e.target.result);
+                offset += e.target.result.byteLength;
+                if (offset < file.size) {
+                    readNextChunk();
+                }
+            };
+
+            function readNextChunk() {
+                const slice = file.slice(offset, offset + chunkSize);
+                reader.readAsArrayBuffer(slice);
+            }
+
+            readNextChunk();
+        }
+
+        // --- INTERFAZ DE USUARIO PARA DESCARGAS ---
+        function renderFileSent(name) {
+            fileList.innerHTML = `<p>Compartiendo: <strong>${name}</strong> (Esperando que el otro usuario acepte/reciba)</p>`;
+        }
+
+        function renderDownloadButton(name, size) {
+            fileList.innerHTML = `
+                <p>Archivo disponible: <strong>${name}</strong> (${(size/1024/1024).toFixed(2)} MB)</p>
+                <button id="btn-download">Descargar archivo</button>
+            `;
+            // En WebRTC real, los datos se van acumulando en memoria. Al dar clic, se compilará.
+            document.getElementById('btn-download').onclick = () => {
+                alert("El archivo se descargará automáticamente en cuanto termine de procesarse el búfer P2P.");
+            };
+        }
+
+        function finalizeDownload() {
+            const blob = new Blob(receivedChunks);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = incomingFileInfo.name;
+            a.click();
+            URL.revokeObjectURL(url);
+            fileList.innerHTML = `<p style="color: green;">✓ Archivo "${incomingFileInfo.name}" descargado con éxito vía P2P.</p>`;
+        }
+    </script>
+</body>
+</html>
