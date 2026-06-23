@@ -3,263 +3,311 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Share P2P Files con QR</title>
+    <title>Share P2P Files - On Demand</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     <style>
-        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 40px auto; text-align: center; color: #333; }
-        .box { border: 3px dashed #007bff; padding: 40px; margin: 20px 0; cursor: pointer; background: #f8f9fa; border-radius: 8px; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 40px auto; text-align: center; color: #333; background-color: #f4f7f6; }
+        .container { background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); }
+        .box { border: 3px dashed #007bff; padding: 40px; margin: 20px 0; cursor: pointer; background: #f8f9fa; border-radius: 8px; transition: background 0.3s; }
+        .box:hover { background: #e9ecef; }
         .hidden { display: none; }
-        #file-list { margin-top: 20px; padding: 15px; background: #e9ecef; border-radius: 5px; text-align: left; }
+        #file-list { margin-top: 20px; padding: 20px; background: #f1f3f5; border-radius: 8px; text-align: left; border: 1px solid #dee2e6; }
         #qr-container { margin: 20px auto; display: flex; flex-direction: column; align-items: center; gap: 10px; }
-        input[type="text"] { padding: 10px; width: 60%; border: 1px solid #ccc; border-radius: 4px; }
-        button { padding: 10px 20px; background: #007bff; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; }
+        input[type="text"] { padding: 12px; width: 60%; border: 1px solid #ced4da; border-radius: 6px; font-size: 14px; }
+        button { padding: 12px 24px; background: #007bff; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 14px; }
         button:hover { background: #0056b3; }
-        .link-compartir { display: block; margin: 10px 0; color: #007bff; word-break: break-all; }
+        button:disabled { background: #6c757d; cursor: not-allowed; }
+        .link-compartir { display: block; margin: 15px 0; color: #007bff; word-break: break-all; font-size: 14px; text-decoration: none; font-weight: 500; }
+        .progress-bar { width: 100%; background-color: #e9ecef; height: 10px; border-radius: 5px; margin-top: 10px; overflow: hidden; display: none; }
+        .progress-fill { width: 0%; background-color: #28a745; height: 100%; transition: width 0.1s; }
     </style>
 </head>
 <body>
 
-    <h1>Transferencia de Archivos P2P</h1>
+<div class="container">
+    <h1>Transferencia P2P bajo demanda</h1>
 
     <div id="setup-zone">
         <button id="btn-create">Iniciar sesión Share (Generar QR)</button>
-        <p>O introduce un ID existente manualmente:</p>
+        <p style="color: #6c757d;">O introduce un ID existente manualmente:</p>
         <input type="text" id="input-room" placeholder="Pegar UUID aquí">
         <button id="btn-join">Conectarse</button>
     </div>
 
     <div id="share-zone" class="hidden">
-        <h3>Sesión Activa</h3>
+        <h3 style="margin-top: 0;">Sesión Activa</h3>
         
         <div id="qr-container" class="hidden">
-            <p>Escanea este QR con otro dispositivo o comparte el enlace:</p>
+            <p style="font-size: 14px; color: #6c757d;">Escanea este QR o comparte el enlace para conectar los navegadores:</p>
             <div id="qrcode"></div>
             <a id="share-link" class="link-compartir" target="_blank" href="#"></a>
         </div>
 
-        <p id="status" style="font-weight: bold; color: #666;">Esperando al otro usuario...</p>
+        <p id="status" style="font-weight: bold; color: #495057; margin: 20px 0;">Esperando al otro usuario...</p>
         
         <div id="drop-zone" class="box">
             Arrastra tu archivo aquí o haz clic para seleccionar
             <input type="file" id="file-input" style="display:none">
         </div>
 
-        <div id="file-list">Ningún archivo transferido aún.</div>
-    </div>
-
-    <script>
-        // Conexión dinámica al WebSocket del servidor
-        const ws = new WebSocket(`ws://${location.host}`);
+        <div id="file-list">Ningún archivo propuesto en esta sesión.</div>
         
-        let peerConnection;
-        let dataChannel;
-        let receivedChunks = [];
-        let incomingFileInfo = null;
+        <div id="progress-container" class="progress-bar">
+            <div id="progress-fill" class="progress-fill"></div>
+        </div>
+    </div>
+</div>
 
-        const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+<script>
+    const ws = new WebSocket(`ws://${location.host}`);
+    
+    let peerConnection;
+    let dataChannel;
+    let receivedChunks = [];
+    let incomingFileInfo = null;
+    let fileToInitialize = null; // Guardará el archivo local listo para enviar cuando lo pidan
 
-        // Elementos del DOM
-        const btnCreate = document.getElementById('btn-create');
-        const btnJoin = document.getElementById('btn-join');
-        const inputRoom = document.getElementById('input-room');
-        const setupZone = document.getElementById('setup-zone');
-        const shareZone = document.getElementById('share-zone');
-        const statusText = document.getElementById('status');
-        const dropZone = document.getElementById('drop-zone');
-        const fileInput = document.getElementById('file-input');
-        const fileList = document.getElementById('file-list');
-        const qrContainer = document.getElementById('qr-container');
-        const qrcodeDiv = document.getElementById('qrcode');
-        const shareLink = document.getElementById('share-link');
+    const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
-        // --- LÓGICA DE AUTO-CONEXIÓN AL CARGAR LA PÁGINA ---
-        // Buscamos si existe la variable "?room=UUID" en la barra de direcciones
-        const urlParams = new URLSearchParams(window.location.search);
-        const roomIdFromUrl = urlParams.get('room');
+    // Elementos del DOM
+    const btnCreate = document.getElementById('btn-create');
+    const btnJoin = document.getElementById('btn-join');
+    const inputRoom = document.getElementById('input-room');
+    const setupZone = document.getElementById('setup-zone');
+    const shareZone = document.getElementById('share-zone');
+    const statusText = document.getElementById('status');
+    const dropZone = document.getElementById('drop-zone');
+    const fileInput = document.getElementById('file-input');
+    const fileList = document.getElementById('file-list');
+    const qrContainer = document.getElementById('qr-container');
+    const qrcodeDiv = document.getElementById('qrcode');
+    const shareLink = document.getElementById('share-link');
+    const progressContainer = document.getElementById('progress-container');
+    const progressFill = document.getElementById('progress-fill');
 
-        ws.onopen = () => {
-            // Si la URL traía un ID, nos conectamos automáticamente sin tocar nada
-            if (roomIdFromUrl) {
-                statusText.innerText = "Conectando automáticamente a la sesión...";
-                ws.send(JSON.stringify({ type: 'JOIN_ROOM', roomID: roomIdFromUrl }));
-            }
-        };
+    // --- AUTO-CONEXIÓN URL ---
+    const urlParams = new URLSearchParams(window.location.search);
+    const roomIdFromUrl = urlParams.get('room');
 
-        // --- INTERACCIONES MANUALES ---
-        btnCreate.onclick = () => ws.send(JSON.stringify({ type: 'CREATE_ROOM' }));
-        btnJoin.onclick = () => ws.send(JSON.stringify({ type: 'JOIN_ROOM', roomID: inputRoom.value.trim() }));
-
-        // --- PROCESAMIENTO DE MENSAJES WEBSOCKET ---
-        ws.onmessage = async (event) => {
-            const message = JSON.parse(event.data);
-
-            switch (message.type) {
-                case 'ROOM_CREATED':
-                    mostrarInterfazSesion();
-                    
-                    // Generar URL completa para compartir
-                    const urlCompleta = `${window.location.origin}${window.location.pathname}?room=${message.roomID}`;
-                    shareLink.href = urlCompleta;
-                    shareLink.innerText = urlCompleta;
-
-                    // Limpiar QR anterior si existiera y generar el nuevo
-                    qrcodeDiv.innerHTML = "";
-                    new QRCode(qrcodeDiv, {
-                        text: urlCompleta,
-                        width: 180,
-                        height: 180
-                    });
-                    qrContainer.classList.remove('hidden'); // Mostrar el QR
-                    break;
-
-                case 'ROOM_JOINED':
-                    mostrarInterfazSesion();
-                    statusText.innerText = "Conectado a la sesión. Esperando sincronización P2P...";
-                    break;
-
-                case 'PEER_CONNECTED':
-                    statusText.innerText = "Par detectado. Estableciendo puente directo (P2P)...";
-                    qrContainer.classList.add('hidden'); // Ocultamos el QR porque ya se unió el par
-                    initiateWebRTC(true); 
-                    break;
-
-                case 'SIGNAL':
-                    handleSignal(message.signal);
-                    break;
-                
-                case 'ERROR':
-                    alert(message.message);
-                    window.location.href = window.location.origin; // Limpiar url en caso de error
-                    break;
-            }
-        };
-
-        function mostrarInterfazSesion() {
-            setupZone.classList.add('hidden');
-            shareZone.classList.remove('hidden');
+    ws.onopen = () => {
+        if (roomIdFromUrl) {
+            statusText.innerText = "Conectando automáticamente a la sesión...";
+            ws.send(JSON.stringify({ type: 'JOIN_ROOM', roomID: roomIdFromUrl }));
         }
+    };
 
-        // --- LÓGICA WEBRTC (TRANSMISIÓN DIRECTA) ---
-        function initiateWebRTC(isInitiator) {
-            peerConnection = new RTCPeerConnection(rtcConfig);
+    btnCreate.onclick = () => ws.send(JSON.stringify({ type: 'CREATE_ROOM' }));
+    btnJoin.onclick = () => ws.send(JSON.stringify({ type: 'JOIN_ROOM', roomID: inputRoom.value.trim() }));
 
-            peerConnection.onicecandidate = (event) => {
-                if (event.candidate) {
-                    ws.send(JSON.stringify({ type: 'SIGNAL', signal: { candidate: event.candidate } }));
-                }
-            };
+    ws.onmessage = async (event) => {
+        const message = JSON.parse(event.data);
 
-            if (isInitiator) {
-                dataChannel = peerConnection.createDataChannel("fileTransfer");
-                setupDataChannelEvents();
+        switch (message.type) {
+            case 'ROOM_CREATED':
+                setupZone.classList.add('hidden');
+                shareZone.classList.remove('hidden');
+                const urlCompleta = `${window.location.origin}${window.location.pathname}?room=${message.roomID}`;
+                shareLink.href = urlCompleta;
+                shareLink.innerText = urlCompleta;
 
-                peerConnection.createOffer().then(offer => {
-                    peerConnection.setLocalDescription(offer);
-                    ws.send(JSON.stringify({ type: 'SIGNAL', signal: { sdp: offer } }));
-                });
-            } else {
-                peerConnection.ondatachannel = (event) => {
-                    dataChannel = event.channel;
-                    setupDataChannelEvents();
-                };
-            }
-        }
+                qrcodeDiv.innerHTML = "";
+                new QRCode(qrcodeDiv, { text: urlCompleta, width: 160, height: 160 });
+                qrContainer.classList.remove('hidden');
+                break;
 
-        async function handleSignal(signal) {
-            if (!peerConnection) initiateWebRTC(false);
+            case 'ROOM_JOINED':
+                setupZone.classList.add('hidden');
+                shareZone.classList.remove('hidden');
+                statusText.innerText = "Conectado. Esperando sincronización directa...";
+                break;
 
-            if (signal.sdp) {
-                await peerConnection.setRemoteDescription(new RTCSessionDescription(signal.sdp));
-                if (signal.sdp.type === 'offer') {
-                    const answer = await peerConnection.createAnswer();
-                    await peerConnection.setLocalDescription(answer);
-                    ws.send(JSON.stringify({ type: 'SIGNAL', signal: { sdp: answer } }));
-                }
-            } else if (signal.candidate) {
-                await peerConnection.addIceCandidate(new RTCIceCandidate(signal.candidate));
-            }
-        }
+            case 'PEER_CONNECTED':
+                statusText.innerText = "Par detectado. Estableciendo puente directo (P2P)...";
+                qrContainer.classList.add('hidden'); 
+                initiateWebRTC(true); 
+                break;
 
-        function setupDataChannelEvents() {
-            dataChannel.binaryType = 'arraybuffer';
+            case 'SIGNAL':
+                handleSignal(message.signal);
+                break;
             
-            dataChannel.onopen = () => statusText.innerText = "¡Conexión directa P2P establecida! Ya pueden arrastrar archivos.";
-            dataChannel.onclose = () => statusText.innerText = "El otro usuario se ha desconectado.";
-
-            dataChannel.onmessage = (event) => {
-                if (typeof event.data === 'string') {
-                    incomingFileInfo = JSON.parse(event.data);
-                    receivedChunks = [];
-                    renderDownloadButton(incomingFileInfo.name, incomingFileInfo.size);
-                } else {
-                    receivedChunks.push(event.data);
-                    const currentSize = receivedChunks.reduce((acc, chunk) => acc + chunk.byteLength, 0);
-                    if (currentSize >= incomingFileInfo.size) {
-                        finalizeDownload();
-                    }
-                }
-            };
+            case 'ERROR':
+                alert(message.message);
+                window.location.href = window.location.origin;
+                break;
         }
+    };
 
-        // --- MANEJO DE ARCHIVOS ---
-        dropZone.onclick = () => fileInput.click();
-        dropZone.ondragover = (e) => e.preventDefault();
-        dropZone.ondrop = (e) => {
-            e.preventDefault();
-            if (e.dataTransfer.files.length) sendFile(e.dataTransfer.files[0]);
-        };
-        fileInput.onchange = () => {
-            if (fileInput.files.length) sendFile(fileInput.files[0]);
-        };
+    // --- LÓGICA WEBRTC ---
+    function initiateWebRTC(isInitiator) {
+        peerConnection = new RTCPeerConnection(rtcConfig);
 
-        function sendFile(file) {
-            if (!dataChannel || dataChannel.readyState !== 'open') return alert("Espera a que se conecte el otro usuario.");
-
-            dataChannel.send(JSON.stringify({ name: file.name, size: file.size }));
-            fileList.innerHTML = `<p>Enviando: <strong>${file.name}</strong>...</p>`;
-
-            const chunkSize = 16384;
-            const reader = new FileReader();
-            let offset = 0;
-
-            reader.onload = (e) => {
-                dataChannel.send(e.target.result);
-                offset += e.target.result.byteLength;
-                if (offset < file.size) {
-                    readNextChunk();
-                } else {
-                    fileList.innerHTML = `<p style="color: green;">✓ Archivo <strong>${file.name}</strong> enviado con éxito.</p>`;
-                }
-            };
-
-            function readNextChunk() {
-                const slice = file.slice(offset, offset + chunkSize);
-                reader.readAsArrayBuffer(slice);
+        peerConnection.onicecandidate = (event) => {
+            if (event.candidate) {
+                ws.send(JSON.stringify({ type: 'SIGNAL', signal: { candidate: event.candidate } }));
             }
+        };
 
-            readNextChunk();
-        }
+        if (isInitiator) {
+            dataChannel = peerConnection.createDataChannel("fileTransfer");
+            setupDataChannelEvents();
 
-        function renderDownloadButton(name, size) {
-            fileList.innerHTML = `
-                <p>Archivo recibido: <strong>${name}</strong> (${(size/1024/1024).toFixed(2)} MB)</p>
-                <button id="btn-download">Descargar archivo</button>
-            `;
-            document.getElementById('btn-download').onclick = () => {
-                alert("Procesando descarga desde el búfer del navegador...");
+            peerConnection.createOffer().then(offer => {
+                peerConnection.setLocalDescription(offer);
+                ws.send(JSON.stringify({ type: 'SIGNAL', signal: { sdp: offer } }));
+            });
+        } else {
+            peerConnection.ondatachannel = (event) => {
+                dataChannel = event.channel;
+                setupDataChannelEvents();
             };
         }
+    }
 
-        function finalizeDownload() {
-            const blob = new Blob(receivedChunks);
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = incomingFileInfo.name;
-            a.click();
-            URL.revokeObjectURL(url);
-            fileList.innerHTML = `<p style="color: green;">✓ Archivo "${incomingFileInfo.name}" descargado directamente.</p>`;
+    async function handleSignal(signal) {
+        if (!peerConnection) initiateWebRTC(false);
+
+        if (signal.sdp) {
+            await peerConnection.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+            if (signal.sdp.type === 'offer') {
+                const answer = await peerConnection.createAnswer();
+                await peerConnection.setLocalDescription(answer);
+                ws.send(JSON.stringify({ type: 'SIGNAL', signal: { sdp: answer } }));
+            }
+        } else if (signal.candidate) {
+            await peerConnection.addIceCandidate(new RTCIceCandidate(signal.candidate));
         }
-    </script>
+    }
+
+    function setupDataChannelEvents() {
+        dataChannel.binaryType = 'arraybuffer';
+        
+        dataChannel.onopen = () => statusText.innerText = "¡Conexión P2P Establecida! Ya pueden compartir.";
+        dataChannel.onclose = () => statusText.innerText = "El otro usuario se ha desconectado.";
+
+        dataChannel.onmessage = (event) => {
+            // Si llega texto plano, son comandos o metadatos
+            if (typeof event.data === 'string') {
+                const signal = JSON.parse(event.data);
+
+                if (signal.type === 'METADATA') {
+                    // 1. Llegaron los datos del archivo del otro usuario
+                    incomingFileInfo = signal.data;
+                    receivedChunks = [];
+                    renderDownloadRequestButton(incomingFileInfo.name, incomingFileInfo.size);
+                } 
+                else if (signal.type === 'REQUEST_DOWNLOAD') {
+                    // 2. El receptor ha pulsado el botón "Descargar". Empezamos a enviar de verdad.
+                    startFileTransmission();
+                }
+            } else {
+                // 3. Están llegando los fragmentos binarios del archivo
+                receivedChunks.push(event.data);
+                const currentSize = receivedChunks.reduce((acc, chunk) => acc + chunk.byteLength, 0);
+                
+                // Actualizar barra de progreso del receptor
+                progressContainer.style.display = 'block';
+                const percent = ((currentSize / incomingFileInfo.size) * 100).toFixed(0);
+                progressFill.style.width = percent + '%';
+
+                if (currentSize >= incomingFileInfo.size) {
+                    finalizeDownload();
+                }
+            }
+        };
+    }
+
+    // --- MANEJO DE ARCHIVOS (EMISOR) ---
+    dropZone.onclick = () => fileInput.click();
+    dropZone.ondragover = (e) => e.preventDefault();
+    dropZone.ondrop = (e) => {
+        e.preventDefault();
+        if (e.dataTransfer.files.length) prepareFile(e.dataTransfer.files[0]);
+    };
+    fileInput.onchange = () => {
+        if (fileInput.files.length) prepareFile(fileInput.files[0]);
+    };
+
+    // El emisor "prepara" el archivo, pero NO lo envía todavía
+    function prepareFile(file) {
+        if (!dataChannel || dataChannel.readyState !== 'open') return alert("Espera a que se conecte el otro usuario.");
+
+        fileToInitialize = file; // Guardamos la referencia del archivo en memoria del navegador
+        
+        // Enviamos únicamente el nombre y tamaño de forma segura
+        dataChannel.send(JSON.stringify({
+            type: 'METADATA',
+            data: { name: file.name, size: file.size }
+        }));
+
+        fileList.innerHTML = `<p style="color: #666;">Ofreciendo: <strong>${file.name}</strong>. Esperando a que el destinatario pulse "Descargar"...</p>`;
+        progressContainer.style.display = 'none';
+        progressFill.style.width = '0%';
+    }
+
+    // El emisor empieza a transmitir porque el receptor lo ha solicitado pulsando el botón
+    function startFileTransmission() {
+        if (!fileToInitialize) return;
+
+        fileList.innerHTML = `<p style="color: #007bff; font-weight:bold;">Enviando "${fileToInitialize.name}" vía P2P...</p>`;
+        progressContainer.style.display = 'block';
+
+        const chunkSize = 16384; // 16KB por fragmento
+        const reader = new FileReader();
+        let offset = 0;
+
+        reader.onload = (e) => {
+            dataChannel.send(e.target.result);
+            offset += e.target.result.byteLength;
+
+            // Actualizar progreso local del emisor
+            const percent = ((offset / fileToInitialize.size) * 100).toFixed(0);
+            progressFill.style.width = percent + '%';
+
+            if (offset < fileToInitialize.size) {
+                readNextChunk();
+            } else {
+                fileList.innerHTML = `<p style="color: green; font-weight:bold;">✓ ¡Archivo "${fileToInitialize.name}" enviado con éxito!</p>`;
+                fileToInitialize = null; // Liberar memoria
+            }
+        };
+
+        function readNextChunk() {
+            const slice = fileToInitialize.slice(offset, offset + chunkSize);
+            reader.readAsArrayBuffer(slice);
+        }
+
+        readNextChunk();
+    }
+
+    // --- MANEJO DE INTERFAZ (RECEPTOR) ---
+    function renderDownloadRequestButton(name, size) {
+        fileList.innerHTML = `
+            <p>El otro usuario quiere compartir un archivo:</p>
+            <p><strong>Nombre:</strong> ${name} <br> <strong>Tamaño:</strong> ${(size/1024/1024).toFixed(2)} MB</p>
+            <button id="btn-trigger-download" style="background-color: #28a745;">Descargar archivo</button>
+        `;
+        
+        document.getElementById('btn-trigger-download').onclick = function() {
+            this.disabled = true;
+            this.innerText = "Descargando...";
+            // Enviamos un mensaje de texto al emisor diciéndole: "¡Adelante, empieza a enviar los bytes!"
+            dataChannel.send(JSON.stringify({ type: 'REQUEST_DOWNLOAD' }));
+        };
+    }
+
+    function finalizeDownload() {
+        const blob = new Blob(receivedChunks);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = incomingFileInfo.name;
+        a.click();
+        URL.revokeObjectURL(url);
+        
+        fileList.innerHTML = `<p style="color: green; font-weight:bold;">✓ El archivo "${incomingFileInfo.name}" se ha descargado de navegador a navegador con éxito.</p>`;
+        progressContainer.style.display = 'none';
+    }
+</script>
 </body>
 </html>
